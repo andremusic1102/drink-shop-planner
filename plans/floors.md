@@ -1,5 +1,6 @@
 ---
 contract_commit: "568cd5251af18a50d0e8d289eef5e2a474b47a2d"
+status: "done（2026-11-26 依帳本補記：2026-11-17 confirm，13 單元全 close、D1–D6 全覆蓋、0 open；最後一次 seal 5/6、D6 blocked @3519f7d，不是目前 contract_commit 568cd52）"
 ---
 
 # 2–4F 樓層 + 可編輯建築結構 + 神明桌限制 — 計畫
