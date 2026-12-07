@@ -1,4 +1,5 @@
 ---
+status: done（2026-12-06 依帳本補記：2026-09-17 confirm，7 單元全 close、D1–D6 全覆蓋、0 open）
 contract_commit: "f8c37ab3252d22f8e93bfd5b4589082f4a01d49d"
 ---
 
