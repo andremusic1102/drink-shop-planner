@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPad 接出單機與錢櫃</title>
+<meta name="claude:search" content="A wiring diagram page showing how an iPad ordering app connects to a thermal receipt printer and a cash drawer in a small drink shop. Compares three hookup routes side by side with labeled arrows, and walks through what happens when checkout is pressed. Like a network topology sketch or a POS hardware setup guide.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;600&family=Noto+Sans+TC:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#0b1433;--ink:#eef1ff;--mute:#a9b3dd;--card:#131e48;--line:#3b4fd8;--acc:#f7e463;--hot:#e8452c;--teal:#4fc1c6}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Red Hat Text","Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 18px 60px}
+h1{font:800 clamp(30px,5vw,50px)/1.08 "Red Hat Display","Noto Sans TC",sans-serif;margin:0 0 10px}
+h2{font:800 clamp(22px,3vw,30px)/1.15 "Red Hat Display","Noto Sans TC",sans-serif;margin:44px 0 8px}
+p{max-width:70ch;margin:6px 0}
+.lead{color:var(--mute);font-size:17px}
+figure{margin:18px 0 0;background:var(--card);border-radius:14px;padding:16px}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px}
+svg{display:block;width:100%;height:auto;color:var(--ink)}
+.steps{display:grid;gap:10px;margin-top:16px;padding:0;list-style:none;counter-reset:s}
+.steps li{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:start;background:var(--card);border-radius:12px;padding:14px}
+.steps li::before{counter-increment:s;content:counter(s);display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--acc);color:#0b1433;font:800 20px "Red Hat Display",sans-serif}
+.steps b{display:block}
+.steps span{color:var(--mute);font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+table{border-collapse:collapse;width:100%;margin-top:14px;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #26336b;vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.buy{color:var(--acc);font-weight:600}
+.note{font-size:13px;color:var(--mute);margin-top:18px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:5.5em;margin-inline-start:-6em;color:var(--mute)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<h1>iPad 怎麼接到出單機和錢櫃</h1>
+<p class="lead">iPad 不能直接插 USB 印表機，也沒有 COM 埠，所以一定要「走網路」。最乾淨的做法是換一台<strong>網路版出單機</strong>，錢櫃改插在出單機上：iPad 只要對一台機器講話。</p>
+
+<figure>
+<svg viewBox="0 0 960 330" role="img" aria-label="路線 A：iPad 透過 Wi-Fi 連到路由器，路由器用網路線接網路版出單機，錢櫃用 RJ11 線插在出單機上">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Red Hat Text, Noto Sans TC, sans-serif" font-size="15" fill="currentColor" text-anchor="middle">
+<text x="480" y="26" font-size="17" font-weight="700" fill="#f7e463">路線 A（建議）：換網路版出單機＋RJ11 錢櫃</text>
+<rect x="20" y="110" width="170" height="110" rx="14" fill="none" stroke="currentColor" stroke-width="2"/>
+<text x="105" y="155" font-weight="700" font-size="17">iPad</text><text x="105" y="180">點餐 App</text><text x="105" y="202" font-size="13" fill="#a9b3dd">USB-C 不用接</text>
+<rect x="270" y="110" width="170" height="110" rx="14" fill="none" stroke="currentColor" stroke-width="2"/>
+<text x="355" y="155" font-weight="700" font-size="17">Wi-Fi 路由器</text><text x="355" y="180">店裡原有／新裝</text><text x="355" y="202" font-size="13" fill="#a9b3dd">給出單機固定 IP</text>
+<rect x="520" y="110" width="190" height="110" rx="14" fill="none" stroke="#f7e463" stroke-width="3"/>
+<text x="615" y="150" font-weight="700" font-size="17" fill="#f7e463">網路版出單機</text><text x="615" y="175">XP-N160II USB+LAN</text><text x="615" y="198" font-size="13" fill="#a9b3dd">80mm・ESC/POS・切刀</text>
+<rect x="790" y="110" width="150" height="110" rx="14" fill="none" stroke="#f7e463" stroke-width="3"/>
+<text x="865" y="155" font-weight="700" font-size="17" fill="#f7e463">錢櫃</text><text x="865" y="180">RJ11 型</text><text x="865" y="202" font-size="13" fill="#a9b3dd">不用另接電源</text>
+<line x1="190" y1="165" x2="266" y2="165" stroke="currentColor" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="228" y="150" font-size="13">Wi-Fi</text>
+<line x1="440" y1="165" x2="516" y2="165" stroke="currentColor" stroke-width="2" marker-end="url(#a)"/>
+<text x="478" y="150" font-size="13">網路線</text><text x="478" y="190" font-size="12" fill="#a9b3dd">RJ45</text>
+<line x1="710" y1="165" x2="786" y2="165" stroke="currentColor" stroke-width="2" marker-end="url(#a)"/>
+<text x="748" y="150" font-size="13">RJ11 線</text><text x="748" y="190" font-size="12" fill="#a9b3dd">24V 開櫃脈衝</text>
+<path d="M105 240 V280 H615 V224" fill="none" stroke="#4fc1c6" stroke-width="2" marker-end="url(#a)"/>
+<text x="360" y="304" fill="#4fc1c6" font-size="14">App 送 ESC/POS 指令到「出單機 IP : 9100」——印單和開櫃都是同一條連線</text>
+<text x="615" y="250" font-size="12" fill="#a9b3dd" text-anchor="start" dx="8">⚡ 24V 變壓器</text>
+</g>
+</svg>
+<figcaption>黃框＝要買的兩樣。錢櫃線插在出單機後面那個 RJ11 孔（就是你問的那個孔），出單機收到開櫃指令就送電把錢櫃彈開。</figcaption>
+</figure>
+
+<h2>按下「結帳」時發生什麼</h2>
+<ol class="steps">
+<li><div><b>iPad App 算好金額、存下訂單</b><span>品項、大小杯、甜度冰塊、加料、折扣（自備杯 −5、六杯 −10）</span></div></li>
+<li><div><b>App 經 Wi-Fi 連到出單機的 IP、port 9100</b><span>不用驅動程式、不用 AirPrint，就是一條 TCP 連線</span></div></li>
+<li><div><b>送「印飲料單」的 ESC/POS 指令</b><span>文字、粗體大字、分隔線，最後一個切紙指令</span></div></li>
+<li><div><b>送「開錢櫃」指令 <code>ESC p</code></b><span>出單機從 RJ11 孔送 24V 脈衝，錢櫃彈開；收現金才開，刷卡／外送可以不開</span></div></li>
+<li><div><b>出單機回報狀態</b><span>沒紙、上蓋沒關會回報，App 可以跳提示</span></div></li>
+</ol>
+
+<h2>另外兩條路：差在中間多一台機器</h2>
+<p>B、C 沿用現在 USB 版出單機和序列埠錢櫃，所以中間要有一台「會插 USB 和 COM 的電腦」替 iPad 轉話。</p>
+<div class="grid">
+<figure>
+<svg viewBox="0 0 520 300" role="img" aria-label="路線 B：iPad 經路由器連到樹莓派，樹莓派用 USB 接舊出單機、用 USB 轉序列線接舊錢櫃">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Red Hat Text, Noto Sans TC, sans-serif" font-size="14" fill="currentColor" text-anchor="middle">
+<text x="260" y="24" font-weight="700" font-size="16">路線 B：樹莓派當中繼</text>
+<rect x="10" y="115" width="100" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="60" y="146" font-weight="700">iPad</text><text x="60" y="168" font-size="12">App</text>
+<rect x="150" y="115" width="100" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="200" y="146" font-weight="700">路由器</text><text x="200" y="168" font-size="12">Wi-Fi</text>
+<rect x="290" y="115" width="100" height="70" rx="12" fill="none" stroke="#f7e463" stroke-width="3"/><text x="340" y="146" font-weight="700" fill="#f7e463">樹莓派</text><text x="340" y="168" font-size="12">中繼程式</text>
+<rect x="420" y="50" width="94" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="467" y="80" font-weight="700">舊出單機</text><text x="467" y="102" font-size="12">USB 版</text>
+<rect x="420" y="180" width="94" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="467" y="210" font-weight="700">舊錢櫃</text><text x="467" y="232" font-size="12">DB9 序列</text>
+<line x1="110" y1="150" x2="146" y2="150" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#b)"/>
+<line x1="250" y1="150" x2="286" y2="150" stroke="currentColor" stroke-width="2" marker-end="url(#b)"/><text x="268" y="205" font-size="11">網路線</text>
+<path d="M390 135 L416 90" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#b)"/><text x="385" y="100" font-size="11">USB</text>
+<path d="M390 165 L416 210" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#b)"/><text x="378" y="212" font-size="11">USB→序列</text>
+<text x="260" y="285" font-size="13" fill="#a9b3dd">約 NT$3,300・多一台要維護・錢櫃開法要現場試</text>
+</g>
+</svg>
+</figure>
+<figure>
+<svg viewBox="0 0 520 300" role="img" aria-label="路線 C：iPad 經路由器連到舊 POS 主機，主機用 USB 接舊出單機、用 COM 埠接舊錢櫃">
+<defs><marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Red Hat Text, Noto Sans TC, sans-serif" font-size="14" fill="currentColor" text-anchor="middle">
+<text x="260" y="24" font-weight="700" font-size="16">路線 C：舊 POS 主機當中繼</text>
+<rect x="10" y="115" width="100" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="60" y="146" font-weight="700">iPad</text><text x="60" y="168" font-size="12">App</text>
+<rect x="150" y="115" width="100" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="200" y="146" font-weight="700">路由器</text><text x="200" y="168" font-size="12">Wi-Fi</text>
+<rect x="290" y="115" width="100" height="70" rx="12" fill="none" stroke="#e8452c" stroke-width="3"/><text x="340" y="146" font-weight="700" fill="#e8452c">舊 POS 主機</text><text x="340" y="168" font-size="12">要一直開著</text>
+<rect x="420" y="50" width="94" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="467" y="80" font-weight="700">舊出單機</text><text x="467" y="102" font-size="12">USB 版</text>
+<rect x="420" y="180" width="94" height="70" rx="12" fill="none" stroke="currentColor" stroke-width="2"/><text x="467" y="210" font-weight="700">舊錢櫃</text><text x="467" y="232" font-size="12">DB9 序列</text>
+<line x1="110" y1="150" x2="146" y2="150" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#c)"/>
+<line x1="250" y1="150" x2="286" y2="150" stroke="currentColor" stroke-width="2" marker-end="url(#c)"/><text x="268" y="205" font-size="11">網路線</text>
+<path d="M390 135 L416 90" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#c)"/><text x="385" y="100" font-size="11">USB</text>
+<path d="M390 165 L416 210" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#c)"/><text x="385" y="212" font-size="11">COM 埠</text>
+<text x="260" y="285" font-size="13" fill="#a9b3dd">0 元・主機 OS 未知・主機當機就不能結帳</text>
+</g>
+</svg>
+</figure>
+</div>
+
+<h2>三條路一次看</h2>
+<table class="stack">
+<thead><tr><th>路線</th><th>要買</th><th>約略花費</th><th>iPad 對誰講話</th></tr></thead>
+<tbody>
+<tr><td>A 換新</td><td class="buy">網路版出單機、RJ11 錢櫃</td><td>NT$3,100–5,300</td><td>直接對出單機</td></tr>
+<tr><td>B 樹莓派</td><td class="buy">樹莓派、USB 轉序列線</td><td>約 NT$3,300</td><td>樹莓派轉話</td></tr>
+<tr><td>C 舊主機</td><td>不用買</td><td>0</td><td>舊主機轉話</td></tr>
+</tbody>
+</table>
+<p class="note">價格是 2026-12-11 搜尋結果摘要上的售價，還沒點進商品頁確認運費與現貨。現有硬體規格見 hardware.md（Drive：05 素材/POS 硬體照片 2026-12-11/00_硬體規格.md）。</p>
+</main>
+</body>
+</html>
