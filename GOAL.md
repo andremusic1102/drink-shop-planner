@@ -29,7 +29,7 @@
 3. 不改 `worker/public/`（產生物）；前端原始檔是根目錄的 `app.html`。來源：CLAUDE.md。
 4. 空間資料與鎖定限制留在 Obsidian，不搬進 repo。來源：CLAUDE.md。
 5. 不把父母的編輯入口改成需要登入或變更網址，除非 Andre 決定。（Andre 2026-12-24 確認）
-6. 給 Andre 的通知一律經 notify-hub。現有每日摘要 email 由 Worker 直接寄，收件人含不含父母待確認，確認前不動。
+6. 給 Andre 的通知一律經 notify-hub。每日摘要只寄給 Andre、父母不收（Andre 2026-12-24 裁決）；現在由 Worker 直接寄，改走 notify-hub 見 issue #3。
 
 ## 5. 風險分級與路徑
 
