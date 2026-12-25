@@ -1,0 +1,7 @@
+{"id":"s1","timestamp":"2026-01-01T10:00:00Z","event":"save","result":"saved","version":1}
+{"id":"s1","timestamp":"2026-01-01T10:00:01Z","event":"check","result":"ok","version":1}
+{"id":"s2","timestamp":"2026-01-01T10:01:00Z","event":"save","result":"conflict","version":1}
+{"id":"s3","timestamp":"2026-01-01T10:02:00Z","event":"save","result":"saved","version":2}
+{"id":"s3","timestamp":"2026-01-01T10:02:01Z","event":"check","result":"unreadable","version":2}
+{"id":"p1","timestamp":"2026-01-01T12:00:00Z","event":"probe","open_ok":true,"save_ok":true}
+{"id":"p2","timestamp":"2026-01-02T12:00:00Z","event":"probe","open_ok":true,"save_ok":false}
