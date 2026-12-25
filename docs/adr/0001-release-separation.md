@@ -26,7 +26,7 @@ checkout 裡跑 `npm run deploy`，上傳的是當下的工作目錄，未提交
 
 紀錄在 `~/.claude/drink-shop-planner/releases.jsonl`（commit、version id、UTC 時間），同目錄的
 `release.lock` 讓寫入指令互斥。`DRINKSHOP_RELEASE_ROOT`、`DRINKSHOP_WRANGLER`、`DRINKSHOP_CF_ACCOUNT_ID`
-可覆寫根目錄、執行檔與帳號。帳號一律由腳本明確指定個人帳號，不沿用 shell 的設定。
+可覆寫根目錄、執行檔與帳號；後兩個只在非正式根目錄可用（見不變式）。帳號一律由腳本明確指定個人帳號，不沿用 shell 的設定。
 wrangler 是本機全域安裝的 4.115.0，`versions upload`、`versions deploy`、`triggers deploy`
 都在它的 `--help` 裡，本次沒有升級。
 
@@ -37,10 +37,26 @@ wrangler 是本機全域安裝的 4.115.0，`versions upload`、`versions deploy
 - **不猜線上狀態**：線上版本與最後一筆 `confirmed` 不一致時 `rollback` 拒絕。切換成功但指令失敗或紀錄沒寫進去時，
   帶 `--approved` 重跑同一個指令會補記，不重新部署。線上版本不是本腳本切的就不記。
 - **沒有 `--approved` 不切流量**：只是防誤觸，任何人都能打這個旗標；真正的關卡是 Andre 每次點頭。
-- **測試不能被環境弱化**：測試與 build 只繼承白名單變數（`PATH`、`HOME`、`TMPDIR`、語系、使用者名稱），
-  `PYTEST_ADDOPTS`、`NODE_OPTIONS`、`npm_config_*` 等都不帶進去。`HOME` 保留，所以家目錄裡的設定檔
-  （例如 `~/.npmrc`）與 `--user` 安裝的 pytest 仍然有效。
+- **測試不能被環境弱化**：測試與 build 只繼承白名單變數（`PATH`、`TMPDIR`、`LANG`、`LC_*`、使用者名稱、
+  `PYTHONDONTWRITEBYTECODE`），`PYTEST_*`、其餘 `PYTHON*`、`NODE_*`、`NODE_OPTIONS`、`npm_config_*`、`VITEST*`、
+  `DRINKSHOP_*`、`CLOUDFLARE_*` 都不帶進去。`HOME` 換成暫存目錄，所以 `~/.npmrc`、`~/.claude` 等設定檔不生效；
+  只把帳號的 `Library/Python`／`.local/lib` 連進去，讓 `--user` 安裝的 pytest 仍能跑。本 repo 沒有 green 標記。
 - **上傳的內容沒被測試碰過**：測試與 build／upload 各用一份匯出。
+
+### 結構防護（最後一輪）
+
+- **旗標不接受縮寫**：所有 argparse 都 `allow_abbrev=False`，`--a` 不會被當成 `--approved`。
+- **fetch 用明確 refspec**：`git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main`，失敗就拒絕。
+- **正式根目錄不從 `$HOME` 推**：預設根目錄用 `pwd.getpwuid(os.getuid()).pw_dir` 算。`DRINKSHOP_RELEASE_ROOT`
+  與預設根目錄是同一處（st_dev+st_ino；還不存在時比 NFD+casefold 名稱；判不準一律當成同一處）時，
+  `DRINKSHOP_WRANGLER`、`DRINKSHOP_CF_ACCOUNT_ID` 一律拒絕，任何子指令都一樣。這兩個覆寫只給實驗用根目錄。
+- **紀錄一筆一次寫入**：每筆是一次 `os.write` 加 `fsync`。讀取時最後一行沒有換行就當成那筆不存在
+  （`status` 會顯示），下一次寫入前把殘片移到 `releases.torn` 再接著寫；中間任何一行壞掉就拒絕所有指令。
+- **intent 帶 kind 與預期 previous**：切換前記 `intent`（`kind`=deploy／rollback、目標版本、預期 previous），
+  成功記 `confirmed`（同樣帶 kind）。重跑只在 kind 相同、線上等於目標時補記；`deploy` 碰到未完成的
+  rollback 會拒絕並指向 `rollback --approved`；未完成的 rollback 的 previous 必須等於最後一筆成功的版本，
+  否則拒絕。
+- 本 repo 沒有本機快照，`current`／`previous` 切換還原、快照 tree digest、必要檔閉包等不變式不適用。
 
 本 repo 沒有本機快照、symlink 切換或 green 標記，imessage-triage ADR 裡路徑比對與 `current`／`previous`
 順序的不變式在這裡不適用。

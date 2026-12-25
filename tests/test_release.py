@@ -1,6 +1,7 @@
 """Drive scripts/release.py against a throwaway repo and a fake wrangler that logs real argv."""
 
 import fcntl
+import importlib.util
 import json
 import os
 import shlex
@@ -293,3 +294,137 @@ def test_lock_conflict(lab):
         fcntl.flock(lock, fcntl.LOCK_EX)
         lab.cli("upload", "HEAD", error="release.lock busy")
     assert not lab.calls()
+
+
+# --- Structural guards (final round): one fix per class of finding. ---
+
+
+@pytest.mark.parametrize("args", [("deploy", "ver-1", "--appr"), ("rollback", "--a")])
+def test_abbreviated_flags_are_rejected(lab, args):
+    release(lab, 1)
+    if args[0] == "rollback":
+        lab.cli("deploy", "ver-1", "--approved")
+    before = len(switches(lab))
+    lab.cli(*args, error="unrecognized arguments")
+    assert len(switches(lab)) == before
+
+
+def test_torn_last_line_is_ignored_and_kept_aside(lab):
+    release(lab, 1)
+    lab.cli("deploy", "ver-1", "--approved")
+    with (lab.root / "releases.jsonl").open("a") as ledger:
+        ledger.write('{"event": "confirmed", "version_id": "ver-9"')  # a write cut short
+    assert "incomplete last line" in lab.cli("status")
+    lab.cli("rollback", "--approved")
+    assert (lab.base / "live").read_text() == "ver-old"
+    assert lab.ledger()[-1]["event"] == "confirmed"  # every remaining line parses
+    assert "ver-9" in (lab.root / "releases.torn").read_text()
+
+
+def test_corrupt_middle_line_refuses(lab):
+    release(lab, 1)
+    ledger = lab.root / "releases.jsonl"
+    ledger.write_text("not json\n" + ledger.read_text())
+    # Not just "corrupt": that word is in this test's own tmp path, which tracebacks print.
+    lab.cli("deploy", "ver-1", "--approved", error="line 1 is corrupt; nothing done")
+    assert not switches(lab)
+
+
+def test_unfinished_rollback_is_not_recorded_by_deploy(lab):
+    release(lab, 2)
+    lab.cli("deploy", "ver-1", "--approved")
+    lab.cli("deploy", "ver-2", "--approved")
+    (lab.base / "fail-after").touch()
+    lab.cli("rollback", "--approved", error="failed with exit 1")  # traffic moved to ver-1
+    (lab.base / "fail-after").unlink()
+    lab.cli("deploy", "ver-1", "--approved", error="rollback --approved")
+    lab.cli("rollback", "--approved")
+    assert switches(lab) == ["ver-1@100%", "ver-2@100%", "ver-1@100%"]
+    last = lab.ledger()[-1]
+    assert (last["event"], last["kind"], last["version_id"], last["previous"]) == (
+        "confirmed", "rollback", "ver-1", "ver-2")
+
+
+def test_unfinished_rollback_with_unexpected_previous_is_refused(lab):
+    lab.root.mkdir()
+    rows = [{"event": "uploaded", "version_id": "ver-1", "sha": "a"},
+            {"event": "uploaded", "version_id": "ver-2", "sha": "b"},
+            {"event": "confirmed", "kind": "deploy", "version_id": "ver-2", "sha": "b",
+             "previous": "ver-1"},
+            {"event": "intent", "kind": "rollback", "version_id": "ver-1", "sha": "a",
+             "previous": "ver-3"}]
+    (lab.root / "releases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (lab.base / "live").write_text("ver-1")
+    lab.cli("rollback", "--approved", error="expected previous")
+    assert not switches(lab)
+    assert lab.ledger()[-1]["event"] == "intent"
+
+
+def test_snapshot_tests_get_a_scratch_home_and_allowlisted_env(lab):
+    (lab.base / ".npmrc").write_text("ignore-scripts=true\n")
+    check = (f'test "$HOME" != {shlex.quote(str(lab.base))} && test ! -e "$HOME/.npmrc" && '
+             'test -z "$VITEST$NODE_ENV$PYTHONSAFEPATH$PYTEST_DEBUG" && '
+             'test "$LC_TIME" = C && test "$PYTHONDONTWRITEBYTECODE" = 1')
+    lab.commit(test=check, build=check + " && mkdir -p public && echo x > public/index.html")
+    lab.env.update(VITEST="1", NODE_ENV="test", PYTHONSAFEPATH="1", PYTEST_DEBUG="1",
+                   LC_TIME="C", PYTHONDONTWRITEBYTECODE="1")
+    lab.cli("upload", "HEAD")
+
+
+def load(monkeypatch, account):
+    """Import release.py in-process with the account's home directory injected."""
+    spec = importlib.util.spec_from_file_location("dsp_release", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "account_home", lambda: account)
+    for name in ("DRINKSHOP_RELEASE_ROOT", "DRINKSHOP_WRANGLER", "DRINKSHOP_CF_ACCOUNT_ID"):
+        monkeypatch.delenv(name, raising=False)
+    return module
+
+
+@pytest.mark.parametrize("override", ["DRINKSHOP_WRANGLER", "DRINKSHOP_CF_ACCOUNT_ID"])
+@pytest.mark.parametrize("pointed", [None, ".claude/drink-shop-planner", ".claude/Drink-Shop-Planner"])
+def test_production_root_refuses_tool_overrides_whatever_home_says(tmp_path, monkeypatch,
+                                                                   override, pointed):
+    account = tmp_path / "account"
+    release = load(monkeypatch, account)
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    if pointed:
+        monkeypatch.setenv("DRINKSHOP_RELEASE_ROOT", str(account / pointed))
+    assert release.same_path(release.root(), account / ".claude" / "drink-shop-planner")
+    monkeypatch.setenv(override, "x")
+    with pytest.raises(SystemExit, match=override):
+        release.guard_overrides()
+
+
+def test_overrides_are_allowed_off_the_production_root(tmp_path, monkeypatch):
+    release = load(monkeypatch, tmp_path / "account")
+    monkeypatch.setenv("DRINKSHOP_RELEASE_ROOT", str(tmp_path / "lab"))
+    monkeypatch.setenv("DRINKSHOP_WRANGLER", "x")
+    release.guard_overrides()
+
+
+def test_path_identity_fails_closed(tmp_path, monkeypatch):
+    release = load(monkeypatch, tmp_path / "account")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert not release.same_path(tmp_path / "a", tmp_path / "b")
+
+    def broken(path):
+        raise OSError("stat failed")
+
+    monkeypatch.setattr(release, "identity", broken)
+    assert release.same_path(tmp_path / "a", tmp_path / "b")
+
+
+def test_each_ledger_row_is_one_write_then_fsync(tmp_path, monkeypatch):
+    release = load(monkeypatch, tmp_path / "account")
+    monkeypatch.setenv("DRINKSHOP_RELEASE_ROOT", str(tmp_path / "lab"))
+    (tmp_path / "lab").mkdir()
+    writes, syncs = [], []
+    real_write, real_fsync = os.write, os.fsync
+    monkeypatch.setattr(os, "write", lambda fd, data: writes.append(bytes(data)) or real_write(fd, data))
+    monkeypatch.setattr(os, "fsync", lambda fd: syncs.append(fd) or real_fsync(fd))
+    release.record("uploaded", "ver-1", "abc")
+    ours = [w for w in writes if b'"uploaded"' in w]
+    assert len(ours) == 1 and ours[0].endswith(b"\n") and syncs

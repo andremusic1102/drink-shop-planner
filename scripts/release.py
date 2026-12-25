@@ -9,8 +9,9 @@
 
 --approved only guards against an accidental run; the real gate is Andre's go-ahead each time.
 
-Environment overrides: DRINKSHOP_WRANGLER (executable), DRINKSHOP_RELEASE_ROOT (ledger directory,
-default ~/.claude/drink-shop-planner), DRINKSHOP_CF_ACCOUNT_ID. Stdlib only.
+Environment overrides: DRINKSHOP_RELEASE_ROOT (ledger directory, default
+~/.claude/drink-shop-planner of the account, not of $HOME). Off that production root only, also
+DRINKSHOP_WRANGLER (executable) and DRINKSHOP_CF_ACCOUNT_ID. Stdlib only.
 """
 
 from __future__ import annotations
@@ -19,10 +20,12 @@ import argparse
 import fcntl
 import json
 import os
+import pwd
 import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,28 +36,106 @@ WORKER = "drink-shop-planner"
 # inheriting whatever account the shell happens to point at.
 ACCOUNT_ID = "639b345cf87fb5c385e13bcfe5f2fe09"
 MAIN = "refs/remotes/origin/main"
-# The only variables the snapshot's tests and build inherit. Anything else could skip tests
-# (PYTEST_ADDOPTS, NODE_OPTIONS, npm_config_*) or reach the real ledger, Cloudflare or checkout.
-TEST_ENV = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME")
+# The only variables the snapshot's tests and build inherit, plus LC_* and a scratch HOME. Anything
+# else could skip tests (PYTEST_*, PYTHON*, NODE_*, npm_config_*, VITEST*) or reach the real
+# ledger, Cloudflare or checkout (DRINKSHOP_*, CLOUDFLARE_*).
+TEST_ENV = ("PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "PYTHONDONTWRITEBYTECODE")
+# Tool overrides that only a lab root may use: on the production root they would let a fake
+# wrangler or another account stand in for the real one.
+OVERRIDES = ("DRINKSHOP_WRANGLER", "DRINKSHOP_CF_ACCOUNT_ID")
+
+
+def account_home():
+    """The account's home from the password database; $HOME is caller-controlled."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def default_root():
+    return account_home() / ".claude" / WORKER
 
 
 def root():
-    default = Path.home() / ".claude" / WORKER
-    return Path(os.environ.get("DRINKSHOP_RELEASE_ROOT") or default).resolve()
+    return Path(os.environ.get("DRINKSHOP_RELEASE_ROOT") or default_root()).resolve()
+
+
+def identity(path):
+    status = os.stat(path)
+    return status.st_dev, status.st_ino
+
+
+def same_path(a, b):
+    """Whether a and b name the same directory. Any doubt answers yes (the safe side)."""
+    try:
+        a, b = Path(a).resolve(), Path(b).resolve()
+        if a.exists() and b.exists():
+            return identity(a) == identity(b)
+        # Not created yet: compare the names the way a case-insensitive APFS volume would.
+        def norm(p):
+            return unicodedata.normalize("NFD", str(p)).casefold()
+        return norm(a) == norm(b)
+    except OSError:
+        return True
+
+
+def guard_overrides():
+    if not same_path(root(), default_root()):
+        return
+    used = [name for name in OVERRIDES if os.environ.get(name)]
+    if used:
+        raise SystemExit(f"{', '.join(used)} may not be set on the production release root "
+                         f"{default_root()}; unset it, or point DRINKSHOP_RELEASE_ROOT at a lab root")
+
+
+def ledger_path():
+    return root() / "releases.jsonl"
+
+
+def read_ledger():
+    """(rows, torn): torn is an incomplete last line, which counts as never written."""
+    path = ledger_path()
+    if not path.exists():
+        return [], b""
+    *lines, torn = path.read_bytes().split(b"\n")
+    rows = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict) or "event" not in row:
+            raise SystemExit(f"{path} line {number} is corrupt; nothing done. Fix it by hand "
+                             "(move a copy to ~/.Trash first)")
+        rows.append(row)
+    return rows, torn
 
 
 def events():
-    ledger = root() / "releases.jsonl"
-    if not ledger.exists():
-        return []
-    return [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+    return read_ledger()[0]
 
 
 def record(event, version_id, sha, **extra):
+    """Append one row: a single write, then fsync. Caller holds the lock."""
+    path = ledger_path()
+    torn = read_ledger()[1]
+    if torn:
+        # Keep the fragment aside, then cut it off so the new row starts on its own line.
+        with (root() / "releases.torn").open("ab") as aside:
+            aside.write(torn + b"\n")
+            aside.flush()
+            os.fsync(aside.fileno())
+        os.truncate(path, path.stat().st_size - len(torn))
     row = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
            "version_id": version_id, "sha": sha, **extra}
-    with (root() / "releases.jsonl").open("a") as ledger:
-        ledger.write(json.dumps(row) + "\n")
+    line = (json.dumps(row) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        if os.write(fd, line) != len(line):
+            raise SystemExit(f"short write to {path}; check the disk, then rerun")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -111,6 +192,22 @@ def export(sha, archive, destination):
             tar.extractall(destination)
 
 
+def test_env(home):
+    """Allowlisted variables and a scratch HOME, so ~/.npmrc, ~/.claude and the like stay out.
+
+    Only the user-site package directories are linked in, so a `pip --user` pytest still runs.
+    """
+    env = {k: v for k, v in os.environ.items() if k in TEST_ENV or k.startswith("LC_")}
+    for relative in ("Library/Python", ".local/lib"):
+        source = account_home() / relative
+        if source.is_dir():
+            (home / relative).parent.mkdir(parents=True, exist_ok=True)
+            (home / relative).symlink_to(source, target_is_directory=True)
+    home.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(home)
+    return env
+
+
 def upload(ref):
     # The local tracking ref may be stale or hand-edited; only what origin says now counts.
     if git("fetch", "--no-tags", "origin", f"+refs/heads/main:{MAIN}").returncode:
@@ -124,7 +221,7 @@ def upload(ref):
         raise SystemExit(f"{short} is not on origin/main (merge first)")
     with locked(), tempfile.TemporaryDirectory(prefix="dsp-release-") as tmp:
         archive = Path(tmp) / "release.tar"
-        clean = {k: os.environ[k] for k in TEST_ENV if k in os.environ}
+        clean = test_env(Path(tmp) / "home")
         tested = Path(tmp) / "tested"
         export(sha, archive, tested)
         test = json.loads((tested / ".claude-verify.json").read_text())["test"]
@@ -156,32 +253,33 @@ def successes():
 
 
 def pending(version_id):
-    """The latest unconfirmed switch to version_id since the last success, if any."""
+    """The latest unconfirmed intent to switch to version_id since the last success, if any."""
     found = None
     for row in events():
         if row["event"] == "confirmed":
             found = None
-        elif row["event"] in ("deploy", "rollback") and row["version_id"] == version_id:
+        elif row["event"] == "intent" and row.get("version_id") == version_id:
             found = row
     return found
 
 
 def confirm(attempt):
     record("confirmed", attempt["version_id"], attempt["sha"],
-           previous=attempt["previous"], action=attempt["event"])
+           kind=attempt["kind"], previous=attempt["previous"])
     print(f"live: {attempt['version_id']} (commit {attempt['sha'] or 'unknown'}), "
           f"was {attempt['previous']}")
 
 
-def switch(event, target, sha, previous):
-    """Caller holds the lock. The attempt is logged first; success only after the readback."""
-    record(event, target, sha, previous=previous)
+def switch(kind, target, sha, previous):
+    """Caller holds the lock. The intent (kind, target, expected previous) is logged first;
+    success only after the readback."""
+    record("intent", target, sha, kind=kind, previous=previous)
     wrangler(["versions", "deploy", f"{target}@100%", "-y", "--name", WORKER,
-              "--message", sha or event], root())
+              "--message", sha or kind], root())
     now = live()
     if now != target:
         raise SystemExit(f"readback mismatch: live is {now}, expected {target}")
-    confirm({"event": event, "version_id": target, "sha": sha, "previous": previous})
+    confirm({"kind": kind, "version_id": target, "sha": sha, "previous": previous})
 
 
 def sha_of(version_id):
@@ -206,6 +304,9 @@ def deploy(version_id, approved):
             return
         # Already live: an earlier run may have switched without recording the success.
         attempt, done = pending(version_id), successes()
+        if attempt and attempt["kind"] != "deploy":
+            raise SystemExit(f"an unfinished {attempt['kind']} to {version_id} is pending; run "
+                             f"`{attempt['kind']} --approved` to record it, nothing recorded")
         if attempt:
             confirm(attempt)
         elif done and done[-1]["version_id"] == version_id:
@@ -218,14 +319,19 @@ def deploy(version_id, approved):
 def rollback(approved):
     require(approved, "rollback")
     with locked():
-        if not any(e["event"] in ("deploy", "rollback", "confirmed") for e in events()):
+        if not any(e["event"] in ("intent", "confirmed") for e in events()):
             raise SystemExit("no previous deploy in releases.jsonl")
         now = live()
-        attempt = pending(now)
-        if attempt and attempt["event"] == "rollback":
-            confirm(attempt)  # an earlier rollback switched but was not recorded
+        attempt, done = pending(now), successes()
+        if attempt and attempt["kind"] == "rollback":
+            # An earlier rollback switched but was not recorded. It must have started from the
+            # last success; anything else means the ledger and the server disagree.
+            expected = done[-1]["version_id"] if done else None
+            if attempt["previous"] != expected:
+                raise SystemExit(f"unfinished rollback to {now} started from {attempt['previous']}, "
+                                 f"but the expected previous is {expected}; resolve it by hand")
+            confirm(attempt)
             return
-        done = successes()
         if not done:
             raise SystemExit("no successful deploy recorded; if a deploy moved traffic and then "
                              "failed, run `deploy <version-id> --approved` again to record it")
@@ -239,23 +345,29 @@ def rollback(approved):
 
 
 def status():
-    rows = events()
+    rows, torn = read_ledger()
     print("last ledger entry:", json.dumps(rows[-1]) if rows else "none")
+    if torn:
+        print(f"incomplete last line ({len(torn)} bytes) ignored; the next write moves it to "
+              "releases.torn")
     cwd = root() if root().is_dir() else Path(tempfile.gettempdir())
     wrangler(["deployments", "status", "--name", WORKER], cwd)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # allow_abbrev=False everywhere: `--a` must never be read as `--approved`.
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("upload").add_argument("commit")
-    deploying = commands.add_parser("deploy")
+    commands.add_parser("upload", allow_abbrev=False).add_argument("commit")
+    deploying = commands.add_parser("deploy", allow_abbrev=False)
     deploying.add_argument("version_id")
     deploying.add_argument("--approved", action="store_true")
-    commands.add_parser("rollback").add_argument("--approved", action="store_true")
-    commands.add_parser("status")
+    commands.add_parser("rollback", allow_abbrev=False).add_argument("--approved", action="store_true")
+    commands.add_parser("status", allow_abbrev=False)
     args = parser.parse_args()
     sys.stdout.reconfigure(line_buffering=True)
+    guard_overrides()
     if args.command == "upload":
         upload(args.commit)
     elif args.command == "deploy":
