@@ -46,6 +46,9 @@ npx wrangler dev --local --port 8799
 
 ## 部署
 
+開發線與上線線分離的流程（`scripts/release.py`，只部署 main 上測試全綠的 commit）見
+[ADR-0001](../docs/adr/0001-release-separation.md)。目前機制就緒、尚未切換，下面的指令仍是現行做法。
+
 需要有 Workers / D1 權限的憑證（`purchase-tracker/config.json` 裡那把 token 只有 Tunnel / DNS / Access 權限，不夠）。
 
 ```bash
