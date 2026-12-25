@@ -12,15 +12,16 @@ checkout 裡跑 `npm run deploy`，上傳的是當下的工作目錄，未提交
 
 用 `python3 scripts/release.py`，把「上傳版本」與「給流量」分成兩步。
 
-- `upload <commit>`：只收 `origin/main` 上的 commit（先 `git fetch`）。用 `git archive` 匯出到暫存目錄，
-  跑該 commit 的 `.claude-verify.json` 測試與 `worker/package.json` 的 build，全過才
-  `wrangler versions upload --tag <short-sha> --message <full-sha>`。version id 取自 wrangler 的
+- `upload <commit>`：腳本先自己 `git fetch origin`（失敗就拒絕），只收 `origin/main` 上的 commit。
+  用 `git archive` 匯出到暫存目錄跑該 commit 的 `.claude-verify.json` 測試；測試過後另外匯出一份乾淨的
+  跑 `worker/package.json` 的 build，全過才
+  `wrangler versions upload --tag <SHA 前 12 碼> --message <full-sha>`。version id 取自 wrangler 的
   [結構化輸出](https://developers.cloudflare.com/workers/wrangler/commands/workers/#versions-upload)。不給流量。
-- `deploy <version-id>`：只收本腳本上傳過的版本。先讀回目前線上版本並記下，再
+- `deploy <version-id> --approved`：只收本腳本上傳過的版本。先讀回目前線上版本並記下，再
   `wrangler versions deploy <id>@100% -y --name drink-shop-planner`，最後再讀回確認。
   **這是切換步驟，每次要 Andre 點頭。**
-- `rollback`：部署上一次切換前的線上版本。第一次 deploy 之後就能退，因為前版來自伺服器讀回。
-  連跑兩次會換回來。**每次要 Andre 點頭。**
+- `rollback --approved`：部署上一次成功切換前的線上版本。第一次 deploy 之後就能退，因為前版來自
+  伺服器讀回。連跑兩次會換回來。**每次要 Andre 點頭。**
 - `status`：只讀，印紀錄最後一筆與 `wrangler deployments status`。
 
 紀錄在 `~/.claude/drink-shop-planner/releases.jsonl`（commit、version id、UTC 時間），同目錄的
@@ -28,6 +29,21 @@ checkout 裡跑 `npm run deploy`，上傳的是當下的工作目錄，未提交
 可覆寫根目錄、執行檔與帳號。帳號一律由腳本明確指定個人帳號，不沿用 shell 的設定。
 wrangler 是本機全域安裝的 4.115.0，`versions upload`、`versions deploy`、`triggers deploy`
 都在它的 `--help` 裡，本次沒有升級。
+
+## 不變式
+
+- **回退目標只來自成功紀錄**：切換前先記嘗試，讀回確認新版已上線才記 `confirmed`。`rollback` 取最後一筆
+  `confirmed` 的前版，失敗的部署不會蓋掉它。
+- **不猜線上狀態**：線上版本與最後一筆 `confirmed` 不一致時 `rollback` 拒絕。切換成功但指令失敗或紀錄沒寫進去時，
+  帶 `--approved` 重跑同一個指令會補記，不重新部署。線上版本不是本腳本切的就不記。
+- **沒有 `--approved` 不切流量**：只是防誤觸，任何人都能打這個旗標；真正的關卡是 Andre 每次點頭。
+- **測試不能被環境弱化**：測試與 build 只繼承白名單變數（`PATH`、`HOME`、`TMPDIR`、語系、使用者名稱），
+  `PYTEST_ADDOPTS`、`NODE_OPTIONS`、`npm_config_*` 等都不帶進去。`HOME` 保留，所以家目錄裡的設定檔
+  （例如 `~/.npmrc`）與 `--user` 安裝的 pytest 仍然有效。
+- **上傳的內容沒被測試碰過**：測試與 build／upload 各用一份匯出。
+
+本 repo 沒有本機快照、symlink 切換或 green 標記，imessage-triage ADR 裡路徑比對與 `current`／`previous`
+順序的不變式在這裡不適用。
 
 ## versions 之下不會跟著走的東西
 
@@ -65,10 +81,10 @@ D1 且公開。`workers_dev = false` 且沒有既有設定時預設停用；第�
 1. PR 合併後 `git fetch`，確認要上線的 SHA 在 `origin/main`。
 2. 讀回現況：`wrangler deployments status`（記下目前版本）、Version URL 設定、cron 設定。
 3. `release.py upload <sha>`。第一次上傳會建立 `~/.claude/drink-shop-planner/`。
-4. `release.py deploy <version-id>`，再用 `release.py status` 與正式網址讀回。
+4. `release.py deploy <version-id> --approved`，再用 `release.py status` 與正式網址讀回。
 5. 之後停用 `npm run deploy` 這條路（改 `worker/package.json` 與 README），才算合併與上線分離。
 
 ## 回復
 
-`release.py rollback`。紀錄不在時，用 `wrangler versions list` 找版本，再 `wrangler versions deploy <id>@100%`。
+`release.py rollback --approved`。紀錄不在時，用 `wrangler versions list` 找版本，再 `wrangler versions deploy <id>@100%`。
 可部署的範圍是最近 100 個版本。
