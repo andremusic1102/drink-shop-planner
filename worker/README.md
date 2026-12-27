@@ -84,6 +84,26 @@ Cron 只吃 UTC，而 21:00 America/Chicago 夏令是 02:00 UTC、冬令是 03:0
 
 **手刻 MIME 一定要有 `Message-ID`**，少了 Cloudflare 直接擋 `invalid message-id`。主旨含中文要用 RFC 2047 的 `=?UTF-8?B?…?=` 編碼。
 
+### 同時留一份給 notify-hub
+
+摘要要改由 notify-hub 發送（issue #3）。轉換期間信照舊由 Worker 寄，另外把同一份內文存成
+`meta` 的 `digest_event:YYYY-MM-DD`，由 Mac mini 上 notify-hub 的
+`scripts/pull_drinkshop_events.py` 來拉：
+
+```
+GET /api/notify-hub/events?since=<cursor>      Authorization: Bearer <NOTIFY_HUB_TOKEN>
+→ {"events": [...], "cursor": "2026-12-26", "more": false}
+```
+
+開關就是 Worker secret `NOTIFY_HUB_TOKEN`，**預設沒設＝關閉**：不存事件，端點回 404。
+存事件排在寄信與 `digest_last_sent` 之後，失敗只寫 log，不影響寄信。
+
+直接寄信（`env.DIGEST.send`）要等 notify-hub 切 live 並確認真的送達之後，另一個 PR 才拿掉。
+
+`tests/fixtures/notify-hub-page.json` 與 notify-hub 的 `tests/fixtures/drinkshop-page.json`
+是同一份，兩邊各自驗；改格式要兩邊一起改。要接真的 notify-hub 驗一次：
+`NOTIFY_HUB_CHECKOUT=<checkout 路徑> npm test`。
+
 ### 本機測試
 
 ```bash
