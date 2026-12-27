@@ -28,6 +28,8 @@ const KEEP_REVISIONS = 50;
 // 建築結構（梁／樓梯／廁所／玄關）全部方案共用一份，存在 plans 表的保留列。
 // 它的 id 不是 hex，所以 /api/plans/{id} 那組路由碰不到它；列表也要濾掉。
 const STRUCTURE_ID = "structure";
+// 探測專用的保留列，永遠帶 deleted_at：列表、摘要信、縮圖都看不到它，也碰不到任何真的方案。
+const PROBE_ID = "probe";
 const PLAN_W = 1300;
 const PLAN_H = 375;
 
@@ -93,6 +95,48 @@ async function writeRevision(db, planId, rev, ts, planText) {
   ).bind(planId, KEEP_REVISIONS).run();
 }
 
+/** 存檔後讀回：版本紀錄要有這一版且內容相同，目前那列不能比它舊、同版內容要一樣。 */
+async function readBack(db, planId, rev, planText) {
+  const row = await db.prepare(
+    `SELECT p.rev, p.plan, r.plan AS saved FROM plans p
+       LEFT JOIN revisions r ON r.plan_id = p.id AND r.rev = ?2 WHERE p.id = ?1`
+  ).bind(planId, rev).first();
+  if (!row || row.saved == null) return "unreadable";
+  const overwritten = row.saved !== planText || row.rev < rev || (row.rev === rev && row.plan !== planText);
+  return overwritten ? "silent_overwrite" : "ok";
+}
+
+// 「存檔」＝這兩個 PUT。scripts/metrics 讀的 save／check 就是這裡記的（表：schema.sql 的 events）。
+const SAVE_PATH = /^\/api\/(structure|plans\/[a-f0-9]+)$/;
+const SAVE_RESULT = { 200: "saved", 400: "bad_request", 404: "not_found", 409: "conflict" };
+
+/** 記一次存檔嘗試，成功的再讀回驗一次。只存 id／時間／結果／版本；失敗只留 log，不影響存檔。 */
+async function recordSave(db, status, saved) {
+  try {
+    const id = hexId();
+    const add = (event, result) => db.prepare(
+      "INSERT INTO events (id, ts, event, result, rev) VALUES (?, ?, ?, ?, ?)"
+    ).bind(id, now(), event, result, saved.rev ?? null).run();
+    await add("save", SAVE_RESULT[status] ?? "error");
+    if (saved.rev) await add("check", await readBack(db, saved.planId, saved.rev, saved.planText));
+  } catch (err) {
+    console.log("events:", String(err));
+  }
+}
+
+/** POST /api/probe —— 在保留列走一次真的寫入＋讀回（scripts/probe 用）。 */
+async function handleProbe(db) {
+  const planText = JSON.stringify({ probe: hexId() });
+  const ts = now();
+  const { rev } = await db.prepare(
+    `INSERT INTO plans (id, name, rev, ts, plan, deleted_at) VALUES (?1, ?1, 1, ?2, ?3, ?2)
+       ON CONFLICT (id) DO UPDATE SET rev = rev + 1, ts = ?2, plan = ?3, deleted_at = ?2 RETURNING rev`
+  ).bind(PROBE_ID, ts, planText).first();
+  await writeRevision(db, PROBE_ID, rev, ts, planText);
+  const ok = (await readBack(db, PROBE_ID, rev, planText)) === "ok";
+  return json({ ok }, ok ? 200 : 500);
+}
+
 // 方案列表的縮圖：只畫 1F（floor 缺＝1）。結構元件從共用的 structure 列來，梁畫斜線。
 function thumbSvg(plan, elements = DEFAULT_STRUCTURE) {
   const items = ((plan && plan.items) || []).filter((it) => floorOf(it) === 1);
@@ -137,7 +181,8 @@ async function getPlan(db, id) {
   ).bind(id).first();
 }
 
-async function handleApi(request, env, url) {
+// saved：存檔成功時填 {planId, rev, planText}，給 recordSave 讀回用。
+async function handleApi(request, env, url, saved) {
   const db = env.DB;
   const path = url.pathname;
   const method = request.method;
@@ -151,8 +196,10 @@ async function handleApi(request, env, url) {
   }
 
   if (path === "/api/structure" || path === "/api/structure/history" || path === "/api/structure/restore") {
-    return handleStructure(request, db, path, method);
+    return handleStructure(request, db, path, method, saved);
   }
+
+  if (path === "/api/probe" && method === "POST") return handleProbe(db);
 
   // POST /api/plans —— 新增
   if (path === "/api/plans" && method === "POST") {
@@ -226,6 +273,7 @@ async function handleApi(request, env, url) {
     }
     const newRev = base + 1;
     await writeRevision(db, id, newRev, ts, planText);
+    Object.assign(saved, { planId: id, rev: newRev, planText });
     return json({ ok: true, rev: newRev });
   }
 
@@ -329,7 +377,7 @@ function normalizeElements(body) {
   }));
 }
 
-async function handleStructure(request, db, path, method) {
+async function handleStructure(request, db, path, method, saved) {
   const id = STRUCTURE_ID;
   const sub = path.slice("/api/structure".length);
 
@@ -360,6 +408,7 @@ async function handleStructure(request, db, path, method) {
       ).bind(id, ts, planText).run();
       if (ins.meta.changes) {
         await writeRevision(db, id, 1, ts, planText);
+        Object.assign(saved, { planId: id, rev: 1, planText });
         return json({ ok: true, rev: 1 });
       }
     } else {
@@ -369,6 +418,7 @@ async function handleStructure(request, db, path, method) {
       ).bind(ts, planText, id, base).run();
       if (res.meta.changes) {
         await writeRevision(db, id, base + 1, ts, planText);
+        Object.assign(saved, { planId: id, rev: base + 1, planText });
         return json({ ok: true, rev: base + 1 });
       }
     }
@@ -509,11 +559,18 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
+      const saved = {};
+      let res;
       try {
-        return await handleApi(request, env, url);
+        res = await handleApi(request, env, url, saved);
       } catch (err) {
-        return json({ error: "server error", detail: String(err) }, 500);
+        res = json({ error: "server error", detail: String(err) }, 500);
       }
+      // 回應先走，記錄在背景
+      if (request.method === "PUT" && SAVE_PATH.test(url.pathname)) {
+        ctx.waitUntil?.(recordSave(env.DB, res.status, saved));
+      }
+      return res;
     }
     // 其餘交給靜態資產（app.html）。
     //

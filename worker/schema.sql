@@ -35,3 +35,14 @@ CREATE TABLE IF NOT EXISTS meta (
   k TEXT PRIMARY KEY,
   v TEXT NOT NULL
 );
+
+-- 存檔紀錄（只新增）：每次存檔一列 save，成功的再加一列 check（讀回結果）。同一次嘗試同一個 id。
+-- 只有 id、時間、結果、版本；沒有方案內容、名稱或 IP。scripts/import-events 匯出到本機給 scripts/metrics 讀。
+CREATE TABLE IF NOT EXISTS events (
+  id     TEXT NOT NULL,
+  ts     INTEGER NOT NULL,
+  event  TEXT NOT NULL,     -- save / check
+  result TEXT NOT NULL,     -- save: saved/conflict/not_found/bad_request/error；check: ok/unreadable/silent_overwrite
+  rev    INTEGER,
+  PRIMARY KEY (id, event)
+);

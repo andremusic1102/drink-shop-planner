@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Summarize local events.jsonl. Save IDs identify parent attempts, probe dates use local time."""
+"""Summarize local events.jsonl: save/check rows from scripts/import-events, probe rows from scripts/probe.
+
+Probe dates are America/Chicago, as written. One failing probe makes the whole day unavailable."""
 
 import argparse
 import json
@@ -31,7 +33,7 @@ def summarize(path):
                 elif event["event"] == "probe":
                     day = event["timestamp"][:10]
                     available = event["open_ok"] and event["save_ok"]
-                    days[day] = days.get(day, False) or available
+                    days[day] = days.get(day, True) and available
 
     return {
         "save_success_rate": metric(saves.values()),

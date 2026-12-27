@@ -68,6 +68,22 @@ npx wrangler deploy
 
 `state/` 底下的檔案留著當搬遷前的最後快照。
 
+## 量測紀錄
+
+Worker 每次存檔（方案與建築結構的 PUT）在 D1 `events` 表記一列結果，成功的再讀回驗一次。
+`events` 表不存在時只留一行 log，存檔照常。要開始記，正式 D1 得先套用 `schema.sql`（只新增表），Worker 再上線。
+
+看數字（第一行會連正式 D1，只讀）：
+
+```bash
+npx wrangler d1 execute drink-shop-planner --remote --json \
+  --command "SELECT id, ts, event, result, rev FROM events ORDER BY rowid" | ../scripts/import-events
+../scripts/probe      # 手動探測一次：打得開＋能存檔（寫進看不到的保留列，不碰任何方案）
+../scripts/metrics
+```
+
+`scripts/probe` 沒有排程。同一天只要有一次探測失敗，那天就不算可用。
+
 ## 每日摘要（Cron Trigger）
 
 移植自 `../notify_digest.py`。**只有當天真的有方案被更新才寄信**，沒有就完全不出聲。

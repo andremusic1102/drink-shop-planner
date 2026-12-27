@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Check once that the site opens and can save, and append the result to state/events.jsonl.
+
+The save goes to a hidden reserved row (POST /api/probe), never to a real plan. Run by hand; nothing schedules it."""
+
+import argparse
+import json
+import secrets
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+def fetch(url, data=None):
+    """(status, body); status 0 when the site cannot be reached."""
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "drinkshop-probe/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, b""
+    except OSError:
+        return 0, b""
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="https://drinkshop.andremusic.dev")
+    parser.add_argument("--state", type=Path, default=Path(__file__).resolve().parents[1] / "state")
+    args = parser.parse_args()
+    status, body = fetch(args.url + "/")
+    open_ok = status == 200 and b"/api/plans" in body
+    status, body = fetch(args.url + "/api/probe", data=b"")
+    if status == 404:
+        raise SystemExit("the live Worker has no /api/probe yet (deploy it first); nothing recorded")
+    row = {"id": secrets.token_hex(8), "timestamp": datetime.now(ZoneInfo("America/Chicago")).isoformat(timespec="seconds"),
+           "event": "probe", "open_ok": open_ok, "save_ok": status == 200}
+    args.state.mkdir(exist_ok=True)
+    with (args.state / "events.jsonl").open("a", encoding="utf-8") as events:
+        events.write(json.dumps(row) + "\n")
+    print(json.dumps(row))
