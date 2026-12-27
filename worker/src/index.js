@@ -169,6 +169,10 @@ async function handleApi(request, env, url) {
     return json({ id, rev: 1 });
   }
 
+  if (path === "/api/notify-hub/events" && method === "GET" && env.NOTIFY_HUB_TOKEN) {
+    return digestEvents(request, env, url);
+  }
+
   const m = path.match(/^\/api\/plans\/([a-f0-9]+)(\/history|\/thumb\.svg|\/restore|\/fork)?$/);
   if (!m) return json({ error: "not found" }, 404);
 
@@ -469,11 +473,76 @@ async function runDigest(env, opts = {}) {
   }
   lines.push("", "打開查看：https://drinkshop.andremusic.dev");
 
-  await sendMail(env, `飲料店平面 · 今日更新 ${results.length} 份方案`, lines.join("\n"));
+  const body = lines.join("\n");
+  await sendMail(env, `飲料店平面 · 今日更新 ${results.length} 份方案`, body);
   await env.DB.prepare(
     "INSERT OR REPLACE INTO meta (k, v) VALUES ('digest_last_sent', ?)"
   ).bind(ymd).run();
+
+  // 信已經寄出也記下了，這裡才留一筆給 notify-hub；失敗只記 log，不影響寄信。
+  if (env.NOTIFY_HUB_TOKEN) {
+    try {
+      await recordDigestEvent(env, ymd, nowDate, body);
+    } catch (err) {
+      console.error("digest event not recorded:", err?.name);
+    }
+  }
   return `已寄出：${results.length} 份方案`;
+}
+
+/* ── 摘要給 notify-hub 拉取（issue #3）─────────────────────────────────
+ *
+ * notify-hub 在 Mac mini 上，Worker 連不到它，所以由它來拉。每天的摘要存成 meta 的
+ * 一列 `digest_event:YYYY-MM-DD`，格式照 notify-hub README「Remote repos (ingest)」。
+ * 沒設 secret NOTIFY_HUB_TOKEN 就整個關閉：不記錄，端點是 404。
+ */
+const EVENT_PREFIX = "digest_event:";
+const EVENT_PAGE = 50;
+const EVENT_BODY_MAX = 10_000;   // notify-hub 的 BODY_MAX，以 code point 計
+
+/** notify-hub 不收換行以外的控制字元、落單的 surrogate 與過長的內文，一列不合格整批都會被退。 */
+function eventBody(text) {
+  const chars = [...text.replace(/(?!\n)[\p{Cc}\p{Cs}]/gu, " ")];
+  if (chars.length <= EVENT_BODY_MAX) return chars.join("");
+  const tail = "\n…（過長，已截斷）";
+  return chars.slice(0, EVENT_BODY_MAX - [...tail].length).join("") + tail;
+}
+
+async function recordDigestEvent(env, ymd, date, body) {
+  const row = {
+    repo: "drink-shop-planner",
+    id: `drink-shop-planner:digest:${ymd}`,
+    kind: "drinkshop.digest",
+    title_generic: "Drink shop daily digest",
+    body: eventBody(body),
+    urgency: "normal",
+    when: date.toISOString(),
+    legacy_channel: "gmail",   // 舊管道（上面的 sendMail）實際寄到的地方
+  };
+  await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)")
+    .bind(EVENT_PREFIX + ymd, JSON.stringify(row)).run();
+}
+
+const sha256 = async (s) =>
+  new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))).join();
+
+/** GET /api/notify-hub/events?since=<上次的 cursor> —— cursor 是日期，"0" 從頭開始。 */
+async function digestEvents(request, env, url) {
+  // 比雜湊而不是比原文，比對時間就不會洩漏 token 的內容
+  const given = await sha256(request.headers.get("Authorization") || "");
+  if (given !== await sha256(`Bearer ${env.NOTIFY_HUB_TOKEN}`)) return json({ error: "unauthorized" }, 401);
+
+  const since = url.searchParams.get("since") || "0";
+  if (!/^(0|\d{4}-\d{2}-\d{2})$/.test(since)) return json({ error: "bad cursor" }, 400);
+  const { results } = await env.DB.prepare(
+    "SELECT k, v FROM meta WHERE k > ? AND k LIKE 'digest_event:%' ORDER BY k LIMIT ?"
+  ).bind(EVENT_PREFIX + since, EVENT_PAGE + 1).all();
+  const page = results.slice(0, EVENT_PAGE);
+  return json({
+    events: page.map((r) => JSON.parse(r.v)),
+    cursor: page.length ? page.at(-1).k.slice(EVENT_PREFIX.length) : since,
+    more: results.length > EVENT_PAGE,
+  });
 }
 
 /** 用 Cloudflare Email Routing 寄信。

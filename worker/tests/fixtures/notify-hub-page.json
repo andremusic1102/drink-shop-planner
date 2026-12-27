@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "repo": "drink-shop-planner",
+      "id": "drink-shop-planner:digest:2026-12-26",
+      "kind": "drinkshop.digest",
+      "title_generic": "Drink shop daily digest",
+      "body": "今天有這些飲料店平面方案被更新：\n\n· 一號店 · B案（20:00）\n· Plan 🧋  x （19:00）\n\n打開查看：https://drinkshop.andremusic.dev",
+      "urgency": "normal",
+      "when": "2026-12-27T03:00:05.000Z",
+      "legacy_channel": "gmail"
+    }
+  ],
+  "cursor": "2026-12-26",
+  "more": false
+}
