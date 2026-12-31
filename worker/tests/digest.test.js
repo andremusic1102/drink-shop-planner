@@ -1,18 +1,11 @@
-// 每日摘要：信照舊寄，另外留一份給 notify-hub 拉（issue #3）。
-// 走真的 scheduled() 與 fetch()；cloudflare:email 在 Node 裡沒有，用 loader 換成假的。
+// 每日摘要：Worker 不寄信，存成事件給 notify-hub 拉（issue #3）。走真的 scheduled() 與 fetch()。
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { register } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const stub = "data:text/javascript," + encodeURIComponent(
-  "export class EmailMessage { constructor(from, to, raw) { Object.assign(this, { from, to, raw }); } }");
-register("data:text/javascript," + encodeURIComponent(
-  `export const resolve = (s, c, next) => s === "cloudflare:email" ? { url: ${JSON.stringify(stub)}, shortCircuit: true } : next(s, c);`));
-const { default: worker } = await import("../src/index.js");
+import worker from "../src/index.js";
 
 const FIXTURE = new URL("./fixtures/notify-hub-page.json", import.meta.url);
 const TOKEN = "test-token";
@@ -20,9 +13,8 @@ const NOW = Date.parse("2026-12-27T03:00:05Z");   // 12/26 21:00 CST
 const PLANS = [{ name: "一號店 · B案", ts: NOW / 1000 - 3600 }, { name: "Plan 🧋 \u0007x\ud83e", ts: NOW / 1000 - 7200 }];
 
 // meta 表用 Map；只認得摘要用到的那幾句 SQL，其他一律丟錯。
-function setup({ plans = PLANS, token = TOKEN, failEvent = false, failMail = false } = {}) {
+function setup({ plans = PLANS, token = TOKEN, failEvent = false } = {}) {
   const meta = new Map();
-  const mails = [];
   const run = (sql, args) => {
     if (/FROM plans/.test(sql)) return plans;
     if (/SELECT v FROM meta/.test(sql)) return meta.has("digest_last_sent") ? [{ v: meta.get("digest_last_sent") }] : [];
@@ -43,11 +35,9 @@ function setup({ plans = PLANS, token = TOKEN, failEvent = false, failMail = fal
   });
   const env = {
     DB: { prepare: (sql) => stmt(sql) },
-    DIGEST: { send: async (m) => { if (failMail) throw new Error("mail down"); mails.push(m); } },
-    DIGEST_TO: "me@example.com",
     ...(token ? { NOTIFY_HUB_TOKEN: token } : {}),
   };
-  return { env, meta, mails };
+  return { env, meta };
 }
 
 async function digest(env) {
@@ -57,49 +47,46 @@ async function digest(env) {
 
 const pull = (env, since = "0", auth = `Bearer ${TOKEN}`) => worker.fetch(
   new Request(`https://drinkshop.andremusic.dev/api/notify-hub/events?since=${since}`, { headers: auth ? { Authorization: auth } : {} }), env, {});
-const mailBody = (m) => Buffer.from(m.raw.split("\r\n\r\n")[1], "base64").toString();
-const eventKeys = (meta) => [...meta.keys()].filter((k) => k.startsWith("digest_event:"));
 
-test("沒設 NOTIFY_HUB_TOKEN：照舊只寄信，不存事件，端點 404", async () => {
-  const { env, meta, mails } = setup({ token: "" });
+test("摘要存成事件，端點吐出約定的那一頁，一天只有一份", async () => {
+  const { env, meta } = setup();
   await digest(env);
-  assert.equal(mails.length, 1);
-  assert.deepEqual([...meta], [["digest_last_sent", "2026-12-26"]]);
-  assert.equal((await pull(env)).status, 404);
-  assert.equal((await pull(env, "0", "Bearer undefined")).status, 404);
-});
-
-test("開啟後：信照寄一封，端點吐出約定的那一頁", async () => {
-  const { env, meta, mails } = setup();
-  await digest(env);
-  await digest(env);   // cron 第二次醒來
-  assert.equal(mails.length, 1);
+  const first = [...meta];
+  await digest(env);   // 同一天再醒來
+  assert.deepEqual([...meta], first);
   assert.equal(meta.get("digest_last_sent"), "2026-12-26");
   const res = await pull(env);
   assert.equal(res.status, 200);
   const page = await res.json();
   assert.deepEqual(page, JSON.parse(readFileSync(FIXTURE, "utf8")));
-  assert.equal(page.events[0].body.split("\n")[2], mailBody(mails[0]).split("\n")[2], "內文跟信一樣");
   assert.deepEqual(await (await pull(env, page.cursor)).json(), { events: [], cursor: page.cursor, more: false });
 });
 
-test("存事件失敗不影響寄信與當天標記", async () => {
-  const { env, meta, mails } = setup({ failEvent: true });
-  const error = mock.method(console, "error", () => {});
+test("沒設 NOTIFY_HUB_TOKEN：端點 404，事件照存，補設之後拉得到", async () => {
+  const { env } = setup({ token: "" });
   await digest(env);
-  assert.deepEqual(error.mock.calls.map((c) => c.arguments), [["digest event not recorded:", "Error"]]);
-  error.mock.restore();
-  assert.equal(mails.length, 1);
+  assert.equal((await pull(env)).status, 404);
+  assert.equal((await pull(env, "0", "Bearer undefined")).status, 404);
+  const { events } = await (await pull({ ...env, NOTIFY_HUB_TOKEN: TOKEN })).json();
+  assert.deepEqual(events.map((e) => e.id), ["drink-shop-planner:digest:2026-12-26"]);
+});
+
+test("存事件失敗就丟錯，不會標成當天處理過", async () => {
+  const { env, meta } = setup({ failEvent: true });
+  await assert.rejects(digest(env), /D1 down/);
+  assert.equal(meta.size, 0);
+});
+
+test("沒有更新就不存事件", async () => {
+  const { env, meta } = setup({ plans: [] });
+  await digest(env);
   assert.deepEqual([...meta], [["digest_last_sent", "2026-12-26"]]);
 });
 
-test("寄信失敗或沒有更新就不存事件", async () => {
-  const down = setup({ failMail: true });
-  await assert.rejects(digest(down.env), /mail down/);
-  assert.equal(down.meta.size, 0);
-  const none = setup({ plans: [] });
-  await digest(none.env);
-  assert.deepEqual(eventKeys(none.meta), []);
+test("Worker 沒有自己寄信的路", () => {
+  const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+  assert.doesNotMatch(read("src/index.js"), /cloudflare:email|DIGEST\.send/);
+  assert.doesNotMatch(read("wrangler.toml"), /^\s*\[*send_email/m);
 });
 
 test("token 不對 401，cursor 不對 400", async () => {

@@ -32,7 +32,7 @@ D1 database id `e69306ae-…`（WNAM）。同一個 Worker 也綁
 > repo 裡還留著的 `server.py`／`launchd/`／`notify_digest.py` 是那個時期的東西。
 
 功能：多方案清單（含縮圖 + 最後修改時間）、整份樂觀鎖（rev/409，不會無聲互蓋）、
-每份方案的版本紀錄可回復、每天 21:00 摘要 email。
+每份方案的版本紀錄可回復、每天 21:00 摘要（經 notify-hub 發送）。
 
 Cloudflare 帳號與部署細節見 claude-config `notes/memory notes/cloudflare.md` ——
 這個專案在**個人帳號** `639b345`（`andremusic.dev` 註冊在那裡），

@@ -35,10 +35,3 @@ database_id = "e69306ae-0bad-4c19-971b-0e7c1fd944eb"
 # 騰出個人帳號一個 cron 名額給 freebie-tracker 的 keepalive（免費方案上限 5 條）。
 [triggers]
 crons = ["0 2,3 * * *"]
-
-[[send_email]]
-name = "DIGEST"
-destination_address = "andremusic1102@gmail.com"
-
-[vars]
-DIGEST_TO = "andremusic1102@gmail.com"
