@@ -383,6 +383,9 @@ def test_unfinished_rollback_with_unexpected_target_is_refused(lab):
     {"event": "confirmed", "kind": "deploy", "version_id": "", "sha": "a", "previous": "ver-old"},
     {"event": "uploaded", "version_id": "ver-1"},  # no commit
     {"event": "something", "version_id": "ver-1", "sha": "a"},
+    {"event": "intent", "kind": "deploy", "version_id": "ver-1", "previous": "ver-old"},  # no sha
+    {"event": "confirmed", "kind": "rollback", "version_id": "ver-1", "previous": "ver-old"},  # no sha
+    {"event": "confirmed", "kind": "deploy", "version_id": "ver-1", "sha": None, "previous": "ver-old"},
 ])
 def test_incomplete_ledger_row_refuses_even_before_uploading(lab, row):
     lab.commit()
@@ -470,6 +473,21 @@ def test_each_ledger_row_is_one_write_then_fsync(tmp_path, monkeypatch):
     release.record("uploaded", "ver-1", "abc")
     ours = [w for w in writes if b'"uploaded"' in w]
     assert len(ours) == 1 and ours[0].endswith(b"\n") and syncs
+
+
+def test_a_row_that_could_not_be_read_back_stops_before_the_switch(tmp_path, monkeypatch):
+    release = load(monkeypatch, tmp_path / "account")
+    monkeypatch.setenv("DRINKSHOP_RELEASE_ROOT", str(tmp_path / "lab"))
+    (tmp_path / "lab").mkdir()
+    release.record("uploaded", "ver-b", "b")
+    before = release.ledger_path().read_bytes()
+    calls = []
+    monkeypatch.setattr(release, "live", lambda: None)
+    monkeypatch.setattr(release, "wrangler", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(SystemExit, match="incomplete intent row"):
+        release.deploy("ver-b", True)
+    assert not calls
+    assert release.ledger_path().read_bytes() == before
 
 
 def test_rollback_reported_as_failed_after_its_row_was_written_does_not_swing_back(tmp_path, monkeypatch):

@@ -53,6 +53,8 @@ wrangler 是本機全域安裝的 4.115.0，`versions upload`、`versions deploy
 - **紀錄一筆一次寫入**：每筆是一次 `os.write` 加 `fsync`。讀取時最後一行沒有換行就當成那筆不存在
   （`status` 會顯示），下一次寫入前把殘片移到 `releases.torn` 再接著寫；中間任何一行壞掉或缺欄位
   （事件種類、版本、commit、kind、previous）就拒絕所有指令，`upload` 在上傳前就檢查。
+  寫入前套用同一個檢查，所以寫不出讀不回的紀錄，也不會在切換後才發現。只有 rollback 的 commit 可以是 `null`
+  （前版不是本腳本上傳的）。
 - **intent 帶 kind 與預期 previous**：切換前記 `intent`（`kind`=deploy／rollback、目標版本、預期 previous），
   成功記 `confirmed`（同樣帶 kind）。重跑只在 kind 相同、線上等於目標時補記；`deploy` 碰到未完成的
   rollback 會拒絕並指向 `rollback --approved`；未完成的 rollback 的起點與目標都必須等於最後一筆成功紀錄的

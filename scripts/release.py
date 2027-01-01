@@ -123,12 +123,18 @@ def well_formed(row):
         return False
     if row.get("event") == "uploaded":
         return text("sha")
+    # Only a rollback can target a version that predates this script and has no known SHA.
     return (row.get("event") in ("intent", "confirmed") and row.get("kind") in ("deploy", "rollback")
-            and text("previous") and (row.get("sha") is None or text("sha")))
+            and text("previous") and "sha" in row
+            and (text("sha") or (row["kind"] == "rollback" and row["sha"] is None)))
 
 
 def record(event, version_id, sha, **extra):
     """Append one row: a single write, then fsync. Caller holds the lock."""
+    row = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
+           "version_id": version_id, "sha": sha, **extra}
+    if not well_formed(row):
+        raise SystemExit(f"refusing to write an incomplete {event} row: {json.dumps(row)}")
     path = ledger_path()
     torn = read_ledger()[1]
     if torn:
@@ -138,8 +144,6 @@ def record(event, version_id, sha, **extra):
             aside.flush()
             os.fsync(aside.fileno())
         os.truncate(path, path.stat().st_size - len(torn))
-    row = {"ts": datetime.now(timezone.utc).isoformat(), "event": event,
-           "version_id": version_id, "sha": sha, **extra}
     line = (json.dumps(row) + "\n").encode()
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
