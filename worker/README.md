@@ -46,8 +46,20 @@ npx wrangler dev --local --port 8799
 
 ## 部署
 
-開發線與上線線分離的流程（`scripts/release.py`，只部署 main 上測試全綠的 commit）見
-[ADR-0001](../docs/adr/0001-release-separation.md)。目前機制就緒、尚未切換，下面的指令仍是現行做法。
+只部署 `origin/main` 上測試全綠的 commit。在 repo 根目錄跑，流程與限制見
+[ADR-0001](../docs/adr/0001-release-separation.md)：
+
+```bash
+python3 scripts/release.py upload <commit>                 # 測試、build、上傳，不給流量
+python3 scripts/release.py deploy <version-id> --approved  # 切流量，每次要 Andre 點頭
+python3 scripts/release.py status                          # 只讀
+python3 scripts/release.py rollback --approved             # 退回上一版，每次要 Andre 點頭
+```
+
+`npm run deploy` 已停用，也不要直接跑 `wrangler deploy`：它會把未合併的工作目錄送上線。
+cron、網域與 D1 schema 不跟著版本走，要改時照 ADR-0001 另外處理。
+
+### 從零建立（只有重建環境時才用）
 
 需要有 Workers / D1 權限的憑證（`purchase-tracker/config.json` 裡那把 token 只有 Tunnel / DNS / Access 權限，不夠）。
 
@@ -57,10 +69,10 @@ npx wrangler login                                  # 或設 CLOUDFLARE_API_TOKE
 npx wrangler d1 create drink-shop-planner           # 把回傳的 database_id 填進 wrangler.toml
 npx wrangler d1 execute drink-shop-planner --remote --file=schema.sql
 npx wrangler d1 execute drink-shop-planner --remote --file=seed.sql
-npx wrangler deploy
+npm run build && npx wrangler deploy                # 只有第一次；之後一律用 release.py
 ```
 
-改動先部署到 `drinkshop-new.andremusic.dev` 驗過，再影響正式的 `drinkshop.andremusic.dev`。兩個 hostname 指向同一個 Worker。
+`drinkshop-new.andremusic.dev` 與正式的 `drinkshop.andremusic.dev` 指向同一個 Worker、同一個 D1，部署時兩邊一起換。
 
 ## 切過去之後
 
