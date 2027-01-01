@@ -6,6 +6,6 @@
   "scripts": {
     "test": "node --test",
     "build": "mkdir -p public && cp ../app.html public/index.html && cp src/rules.js public/rules.js && cp src/floors.js public/floors.js && cp src/view.js public/view.js",
-    "deploy": "npm run build && wrangler deploy"
+    "deploy": "echo 'Disabled: deploy merged commits with python3 scripts/release.py (see docs/adr/0001-release-separation.md)' >&2; exit 1"
   }
 }

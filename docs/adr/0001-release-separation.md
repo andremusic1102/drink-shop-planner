@@ -1,11 +1,11 @@
 # ADR-0001 用 Cloudflare versions 分開開發線與上線線
 
-狀態：提案，機制就緒、尚未切換。依據 [GOAL §9](../../GOAL.md#9-開發線與上線線分離)。
+狀態：已採用，2027-01-01 切換（issue #7）。依據 [GOAL §9](../../GOAL.md#9-開發線與上線線分離)。
 Andre 選定用 Cloudflare versions。
 
 ## 背景
 
-唯一現役的程式是 Worker `drink-shop-planner`（HTTP 與每日摘要的 cron）。現在的部署方式是在
+唯一現役的程式是 Worker `drink-shop-planner`（HTTP 與每日摘要的 cron）。切換前的部署方式是在
 checkout 裡跑 `npm run deploy`，上傳的是當下的工作目錄，未提交或未合併的修改也會上線。
 
 ## 決定
@@ -98,13 +98,15 @@ GOAL §9 說「新版先上這裡」，versions 流程本身做不到。可行�
 [Version URL](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/) 會用同一份
 D1 且公開。`workers_dev = false` 且沒有既有設定時預設停用；第一次 upload 前要在伺服器端確認是停用的。
 
-## 切換清單（另案，每一步都要先取得 Andre 同意）
+## 切換清單（2027-01-01 完成）
+
+以後每次上線照第 1–4 步做，第 4 步每次要 Andre 點頭。
 
 1. PR 合併後 `git fetch`，確認要上線的 SHA 在 `origin/main`。
 2. 讀回現況：`wrangler deployments status`（記下目前版本）、Version URL 設定、cron 設定。
 3. `release.py upload <sha>`。第一次上傳會建立 `~/.claude/drink-shop-planner/`。
 4. `release.py deploy <version-id> --approved`，再用 `release.py status` 與正式網址讀回。
-5. 之後停用 `npm run deploy` 這條路（改 `worker/package.json` 與 README），才算合併與上線分離。
+5. 停用 `npm run deploy`：現在只印說明並失敗。`build` 保留，`release.py` 要用。
 
 ## 回復
 
