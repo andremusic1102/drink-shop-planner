@@ -21,7 +21,7 @@ checkout 裡跑 `npm run deploy`，上傳的是當下的工作目錄，未提交
   `wrangler versions deploy <id>@100% -y --name drink-shop-planner`，最後再讀回確認。
   **這是切換步驟，每次要 Andre 點頭。**
 - `rollback --approved`：部署上一次成功切換前的線上版本。第一次 deploy 之後就能退，因為前版來自
-  伺服器讀回。連跑兩次會換回來。**每次要 Andre 點頭。**
+  伺服器讀回。已經退回就拒絕再退，不會換回剛離開的版本；要往前用 `deploy <version-id> --approved`。**每次要 Andre 點頭。**
 - `status`：只讀，印紀錄最後一筆與 `wrangler deployments status`。
 
 紀錄在 `~/.claude/drink-shop-planner/releases.jsonl`（commit、version id、UTC 時間），同目錄的
@@ -51,11 +51,15 @@ wrangler 是本機全域安裝的 4.115.0，`versions upload`、`versions deploy
   與預設根目錄是同一處（st_dev+st_ino；還不存在時比 NFD+casefold 名稱；判不準一律當成同一處）時，
   `DRINKSHOP_WRANGLER`、`DRINKSHOP_CF_ACCOUNT_ID` 一律拒絕，任何子指令都一樣。這兩個覆寫只給實驗用根目錄。
 - **紀錄一筆一次寫入**：每筆是一次 `os.write` 加 `fsync`。讀取時最後一行沒有換行就當成那筆不存在
-  （`status` 會顯示），下一次寫入前把殘片移到 `releases.torn` 再接著寫；中間任何一行壞掉就拒絕所有指令。
+  （`status` 會顯示），下一次寫入前把殘片移到 `releases.torn` 再接著寫；中間任何一行壞掉或缺欄位
+  （事件種類、版本、commit、kind、previous）就拒絕所有指令，`upload` 在上傳前就檢查。
+  寫入前套用同一個檢查，所以寫不出讀不回的紀錄，也不會在切換後才發現。只有 rollback 的 commit 可以是 `null`
+  （前版不是本腳本上傳的）。
 - **intent 帶 kind 與預期 previous**：切換前記 `intent`（`kind`=deploy／rollback、目標版本、預期 previous），
   成功記 `confirmed`（同樣帶 kind）。重跑只在 kind 相同、線上等於目標時補記；`deploy` 碰到未完成的
-  rollback 會拒絕並指向 `rollback --approved`；未完成的 rollback 的 previous 必須等於最後一筆成功的版本，
-  否則拒絕。
+  rollback 會拒絕並指向 `rollback --approved`；未完成的 rollback 的起點與目標都必須等於最後一筆成功紀錄的
+  版本與前版，否則拒絕。
+- **匯出的就是那個 commit**：所有 git 指令都帶 `GIT_NO_REPLACE_OBJECTS=1`，本機的 replacement refs 不會換掉內容。
 - 本 repo 沒有本機快照，`current`／`previous` 切換還原、快照 tree digest、必要檔閉包等不變式不適用。
 
 本 repo 沒有本機快照、symlink 切換或 green 標記，imessage-triage ADR 裡路徑比對與 `current`／`previous`
@@ -81,6 +85,8 @@ rollback 不會撤銷資料庫變更，綁定的資源被刪改後也可能無�
 （[Rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)）。
 
 **Secrets。** 只有一個：`NOTIFY_HUB_TOKEN`（見 `worker/README.md`〈每日摘要〉），值不進 repo。
+`versions upload` 會沿用最新版本的 secret（wrangler 4.115.0 原始碼 `keepSecrets: true`）。切換後仍要確認它還在，
+不見的話摘要會停。
 
 ## 測試入口的限制
 
