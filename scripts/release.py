@@ -104,7 +104,7 @@ def read_ledger():
             row = json.loads(line)
         except ValueError:
             row = None
-        if not isinstance(row, dict) or "event" not in row:
+        if not isinstance(row, dict) or not well_formed(row):
             raise SystemExit(f"{path} line {number} is corrupt; nothing done. Fix it by hand "
                              "(move a copy to ~/.Trash first)")
         rows.append(row)
@@ -113,6 +113,18 @@ def read_ledger():
 
 def events():
     return read_ledger()[0]
+
+
+def well_formed(row):
+    """Rows decide what gets live traffic, so one that says less than it should is corrupt."""
+    def text(key):
+        return isinstance(row.get(key), str) and bool(row[key])
+    if not text("version_id"):
+        return False
+    if row.get("event") == "uploaded":
+        return text("sha")
+    return (row.get("event") in ("intent", "confirmed") and row.get("kind") in ("deploy", "rollback")
+            and text("previous") and (row.get("sha") is None or text("sha")))
 
 
 def record(event, version_id, sha, **extra):
@@ -179,7 +191,10 @@ def live():
 
 
 def git(*args):
-    return subprocess.run(["git", *args], check=False, cwd=REPO, text=True, capture_output=True)
+    # Replacement refs would let the exported files differ from the commit the ledger names.
+    env = {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    return subprocess.run(["git", *args], check=False, cwd=REPO, text=True, capture_output=True,
+                          env=env)
 
 
 def export(sha, archive, destination):
@@ -220,6 +235,7 @@ def upload(ref):
     if git("merge-base", "--is-ancestor", sha, MAIN).returncode:
         raise SystemExit(f"{short} is not on origin/main (merge first)")
     with locked(), tempfile.TemporaryDirectory(prefix="dsp-release-") as tmp:
+        events()  # a corrupt ledger must refuse before the upload, not after it
         archive = Path(tmp) / "release.tar"
         clean = test_env(Path(tmp) / "home")
         tested = Path(tmp) / "tested"
@@ -323,19 +339,25 @@ def rollback(approved):
             raise SystemExit("no previous deploy in releases.jsonl")
         now = live()
         attempt, done = pending(now), successes()
+        last = done[-1] if done else None
+        if last and last["kind"] == "rollback" and now == last["version_id"]:
+            # Never swing back. The caller may be retrying a rollback whose success row was written
+            # but reported as failed (fsync), and the version it left is the one that broke.
+            raise SystemExit(f"already rolled back to {now}; nothing done. To go forward again, run "
+                             f"`deploy {last['previous']} --approved`")
         if attempt and attempt["kind"] == "rollback":
-            # An earlier rollback switched but was not recorded. It must have started from the
-            # last success; anything else means the ledger and the server disagree.
-            expected = done[-1]["version_id"] if done else None
-            if attempt["previous"] != expected:
-                raise SystemExit(f"unfinished rollback to {now} started from {attempt['previous']}, "
-                                 f"but the expected previous is {expected}; resolve it by hand")
+            # An earlier rollback switched but was not recorded. It must be exactly the one the last
+            # success defines; anything else means the ledger and the server disagree.
+            expected = (last["version_id"], last["previous"]) if last else (None, None)
+            if (attempt["previous"], now) != expected:
+                raise SystemExit(f"unfinished rollback from {attempt['previous']} to {now}, but the "
+                                 f"expected one is from {expected[0]} to {expected[1]}; "
+                                 "resolve it by hand")
             confirm(attempt)
             return
-        if not done:
+        if not last:
             raise SystemExit("no successful deploy recorded; if a deploy moved traffic and then "
                              "failed, run `deploy <version-id> --approved` again to record it")
-        last = done[-1]
         if now != last["version_id"]:
             raise SystemExit(f"live version is {now} but the last recorded switch made "
                              f"{last['version_id']} live; refusing to guess. If a deploy of {now} "

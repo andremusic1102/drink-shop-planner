@@ -146,9 +146,13 @@ def test_deploy_then_rollback(lab):
     assert "already live" in lab.cli("deploy", "ver-2", "--approved")
     lab.cli("rollback", "--approved")
     assert (lab.base / "live").read_text() == "ver-1"
-    # A second rollback undoes the first one.
+    # A second rollback never swings back to the version that was just left.
+    lab.cli("rollback", "--approved", error="deploy ver-2 --approved")
+    assert (lab.base / "live").read_text() == "ver-1"
+    # Going forward again is an explicit deploy, and that can be rolled back too.
+    lab.cli("deploy", "ver-2", "--approved")
     lab.cli("rollback", "--approved")
-    assert (lab.base / "live").read_text() == "ver-2"
+    assert (lab.base / "live").read_text() == "ver-1"
     assert lab.ledger()[-1]["event"] == "confirmed"
 
 
@@ -355,9 +359,47 @@ def test_unfinished_rollback_with_unexpected_previous_is_refused(lab):
              "previous": "ver-3"}]
     (lab.root / "releases.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     (lab.base / "live").write_text("ver-1")
-    lab.cli("rollback", "--approved", error="expected previous")
+    lab.cli("rollback", "--approved", error="expected one is from ver-2 to ver-1")
     assert not switches(lab)
     assert lab.ledger()[-1]["event"] == "intent"
+
+
+def test_unfinished_rollback_with_unexpected_target_is_refused(lab):
+    release(lab, 2)
+    lab.cli("deploy", "ver-1", "--approved")
+    lab.cli("deploy", "ver-2", "--approved")  # ver-1 -> ver-2, so a rollback can only reach ver-1
+    with (lab.root / "releases.jsonl").open("a") as ledger:
+        ledger.write(json.dumps({"event": "intent", "kind": "rollback", "version_id": "ver-9",
+                                 "sha": None, "previous": "ver-2"}) + "\n")
+    (lab.base / "live").write_text("ver-9")
+    lab.cli("rollback", "--approved", error="expected one is from ver-2 to ver-1")
+    assert len(switches(lab)) == 2
+    assert lab.ledger()[-1]["event"] == "intent"
+
+
+@pytest.mark.parametrize("row", [
+    {"event": "intent", "version_id": "ver-1", "sha": "a", "previous": "ver-old"},  # no kind
+    {"event": "confirmed", "kind": "deploy", "version_id": "ver-1", "sha": "a"},  # no previous
+    {"event": "confirmed", "kind": "deploy", "version_id": "", "sha": "a", "previous": "ver-old"},
+    {"event": "uploaded", "version_id": "ver-1"},  # no commit
+    {"event": "something", "version_id": "ver-1", "sha": "a"},
+])
+def test_incomplete_ledger_row_refuses_even_before_uploading(lab, row):
+    lab.commit()
+    lab.root.mkdir()
+    (lab.root / "releases.jsonl").write_text(json.dumps(row) + "\n")
+    for args in (("upload", "HEAD"), ("deploy", "ver-1", "--approved"), ("rollback", "--approved")):
+        lab.cli(*args, error="line 1 is corrupt; nothing done")
+    assert not lab.calls(["versions", "upload"]) and not switches(lab)
+
+
+def test_replacement_refs_cannot_change_what_is_uploaded(lab):
+    real = lab.commit()
+    fake = lab.commit(build="true", on_main=False)  # builds nothing
+    lab.git("replace", real, fake)
+    lab.cli("upload", real)
+    call = lab.calls(["versions", "upload"])[-1]
+    assert call["built"] and call["argv"][-1] == real
 
 
 def test_snapshot_tests_get_a_scratch_home_and_allowlisted_env(lab):
@@ -428,3 +470,33 @@ def test_each_ledger_row_is_one_write_then_fsync(tmp_path, monkeypatch):
     release.record("uploaded", "ver-1", "abc")
     ours = [w for w in writes if b'"uploaded"' in w]
     assert len(ours) == 1 and ours[0].endswith(b"\n") and syncs
+
+
+def test_rollback_reported_as_failed_after_its_row_was_written_does_not_swing_back(tmp_path, monkeypatch):
+    release = load(monkeypatch, tmp_path / "account")
+    monkeypatch.setenv("DRINKSHOP_RELEASE_ROOT", str(tmp_path / "lab"))
+    (tmp_path / "lab").mkdir()
+    release.record("uploaded", "ver-b", "b")
+    release.record("confirmed", "ver-b", "b", kind="deploy", previous="ver-a")
+    serving, moves = ["ver-b"], []
+
+    def fake_wrangler(args, cwd, **_):
+        moves.append(args[2])
+        serving[0] = args[2].split("@")[0]
+
+    monkeypatch.setattr(release, "wrangler", fake_wrangler)
+    monkeypatch.setattr(release, "live", lambda: serving[0])
+    real_fsync = os.fsync
+
+    def failing_fsync(fd):
+        real_fsync(fd)
+        if release.events()[-1]["event"] == "confirmed":
+            raise OSError("fsync failed")
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    with pytest.raises(OSError, match="fsync failed"):
+        release.rollback(True)
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    with pytest.raises(SystemExit, match="already rolled back to ver-a"):
+        release.rollback(True)
+    assert moves == ["ver-a@100%"] and serving == ["ver-a"]
