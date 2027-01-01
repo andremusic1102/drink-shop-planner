@@ -457,16 +457,18 @@ async function handleStructure(request, db, path, method, saved) {
 /* ── 每日摘要 ──────────────────────────────────────────────────────────
  *
  * 移植自 notify_digest.py（原本是 launchd 每晚 21:00 跑）。行為保持一致：
- * **只有當天真的有方案被更新才寄信**，沒有就完全不出聲。
+ * **只有當天真的有方案被更新才有摘要**，沒有就完全不出聲。
+ *
+ * Worker 自己不寄信（GOAL.md 紅線 6）：摘要存成一筆事件，由 notify-hub 拉走後發送。
  *
  * 時區是這裡唯一麻煩的地方。Cron 一律用 UTC，而 21:00 America/Chicago
  * 夏令是 02:00 UTC、冬令是 03:00 UTC。所以排兩個時間都醒，醒來先算當地
  * 幾點，不是 21 點就直接離開 —— 這樣不用管什麼時候換日光節約時間。
- * meta.digest_last_sent 再保證一天只寄一封。
+ * meta.digest_last_sent 再保證一天只有一份。
  */
 
 const TZ = "America/Chicago";
-// 正式是 21 點。本機測試時用 DIGEST_HOUR 覆寫成當下的小時，才走得到寄信那條路。
+// 正式是 21 點。本機測試時用 DIGEST_HOUR 覆寫成當下的小時，才走得到產生摘要那條路。
 const DEFAULT_DIGEST_HOUR = 21;
 
 /** 回傳當地時間的 {y, m, d, hour} 與 YYYY-MM-DD 字串。 */
@@ -499,19 +501,19 @@ async function runDigest(env, opts = {}) {
   }
 
   const sent = await env.DB.prepare("SELECT v FROM meta WHERE k = 'digest_last_sent'").first();
-  if (sent && sent.v === ymd) return `${ymd} 已經寄過了`;
+  if (sent && sent.v === ymd) return `${ymd} 已經處理過了`;
 
   const since = localDayStartEpoch(nowDate);
   const { results } = await env.DB.prepare(
     "SELECT name, ts FROM plans WHERE deleted_at IS NULL AND ts >= ? ORDER BY ts DESC"
   ).bind(since).all();
 
-  // 沒改動就不寄 —— 這是這個功能的重點
+  // 沒改動就沒有摘要 —— 這是這個功能的重點
   if (!results || !results.length) {
     await env.DB.prepare(
       "INSERT OR REPLACE INTO meta (k, v) VALUES ('digest_last_sent', ?)"
     ).bind(ymd).run();
-    return "今天沒有方案被更新，不寄信";
+    return "今天沒有方案被更新，沒有摘要";
   }
 
   const lines = ["今天有這些飲料店平面方案被更新：", ""];
@@ -523,28 +525,19 @@ async function runDigest(env, opts = {}) {
   }
   lines.push("", "打開查看：https://drinkshop.andremusic.dev");
 
-  const body = lines.join("\n");
-  await sendMail(env, `飲料店平面 · 今日更新 ${results.length} 份方案`, body);
+  // 先存事件再記「今天處理過了」：存失敗就丟錯，不會標成已處理。
+  await recordDigestEvent(env, ymd, nowDate, lines.join("\n"));
   await env.DB.prepare(
     "INSERT OR REPLACE INTO meta (k, v) VALUES ('digest_last_sent', ?)"
   ).bind(ymd).run();
-
-  // 信已經寄出也記下了，這裡才留一筆給 notify-hub；失敗只記 log，不影響寄信。
-  if (env.NOTIFY_HUB_TOKEN) {
-    try {
-      await recordDigestEvent(env, ymd, nowDate, body);
-    } catch (err) {
-      console.error("digest event not recorded:", err?.name);
-    }
-  }
-  return `已寄出：${results.length} 份方案`;
+  return `已存給 notify-hub：${results.length} 份方案`;
 }
 
 /* ── 摘要給 notify-hub 拉取（issue #3）─────────────────────────────────
  *
  * notify-hub 在 Mac mini 上，Worker 連不到它，所以由它來拉。每天的摘要存成 meta 的
  * 一列 `digest_event:YYYY-MM-DD`，格式照 notify-hub README「Remote repos (ingest)」。
- * 沒設 secret NOTIFY_HUB_TOKEN 就整個關閉：不記錄，端點是 404。
+ * 沒設 secret NOTIFY_HUB_TOKEN 時端點是 404；事件照存，補設之後仍拉得到。
  */
 const EVENT_PREFIX = "digest_event:";
 const EVENT_PAGE = 50;
@@ -567,7 +560,7 @@ async function recordDigestEvent(env, ymd, date, body) {
     body: eventBody(body),
     urgency: "normal",
     when: date.toISOString(),
-    legacy_channel: "gmail",   // 舊管道（上面的 sendMail）實際寄到的地方
+    legacy_channel: "none",   // Worker 自己沒有寄任何東西
   };
   await env.DB.prepare("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)")
     .bind(EVENT_PREFIX + ymd, JSON.stringify(row)).run();
@@ -593,30 +586,6 @@ async function digestEvents(request, env, url) {
     cursor: page.length ? page.at(-1).k.slice(EVENT_PREFIX.length) : since,
     more: results.length > EVENT_PAGE,
   });
-}
-
-/** 用 Cloudflare Email Routing 寄信。
- *
- * 手刻 MIME 有兩個地雷：
- *  - 主旨含中文，必須用 RFC 2047 的 =?UTF-8?B?…?= 編碼，否則會變亂碼
- *  - **一定要有 Message-ID**，少了 Cloudflare 直接擋 `invalid message-id`
- */
-async function sendMail(env, subject, body) {
-  const { EmailMessage } = await import("cloudflare:email");
-  const from = "drinkshop@andremusic.dev";
-  const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
-  const rand = crypto.randomUUID();
-  const raw =
-    `From: ${from}\r\n` +
-    `To: ${env.DIGEST_TO}\r\n` +
-    `Message-ID: <${rand}@andremusic.dev>\r\n` +
-    `Date: ${new Date().toUTCString()}\r\n` +
-    `Subject: =?UTF-8?B?${b64(subject)}?=\r\n` +
-    `MIME-Version: 1.0\r\n` +
-    `Content-Type: text/plain; charset=UTF-8\r\n` +
-    `Content-Transfer-Encoding: base64\r\n\r\n` +
-    b64(body).replace(/(.{76})/g, "$1\r\n");
-  await env.DIGEST.send(new EmailMessage(from, env.DIGEST_TO, raw));
 }
 
 export default {

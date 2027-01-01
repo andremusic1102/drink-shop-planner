@@ -86,35 +86,27 @@ npx wrangler d1 execute drink-shop-planner --remote --json \
 
 ## 每日摘要（Cron Trigger）
 
-移植自 `../notify_digest.py`。**只有當天真的有方案被更新才寄信**，沒有就完全不出聲。
+移植自 `../notify_digest.py`。**只有當天真的有方案被更新才有摘要**，沒有就完全不出聲。
 
-寄件走 Cloudflare Email Routing 的 `send_email` binding（免費，不用第三方寄信服務）。
+Worker 自己不寄信。摘要由 Mac mini 上的 notify-hub 拉走後寄到 Gmail，主旨開頭是 `[Duet]`（issue #3）。
 
 ### 時區
 
-Cron 只吃 UTC，而 21:00 America/Chicago 夏令是 02:00 UTC、冬令是 03:00 UTC。所以**兩個時間都排**，程式裡再判斷當地是不是 21 點，不是就直接離開。這樣日光節約時間換來換去都不用改設定。`meta.digest_last_sent` 保證一天只寄一封。
-
-### 兩個踩過的坑
+Cron 只吃 UTC，而 21:00 America/Chicago 夏令是 02:00 UTC、冬令是 03:00 UTC。所以**兩個時間都排**，程式裡再判斷當地是不是 21 點，不是就直接離開。這樣日光節約時間換來換去都不用改設定。`meta.digest_last_sent` 保證一天只有一份。
 
 **Cron Triggers 要求帳號先註冊 workers.dev 子網域**，否則 API 回 `code=10063`。已註冊 `andremusic.workers.dev`，但 `workers_dev = false` 仍然有效——實測那個網址回 HTTP 000，服務只走自己的網域。
 
-**手刻 MIME 一定要有 `Message-ID`**，少了 Cloudflare 直接擋 `invalid message-id`。主旨含中文要用 RFC 2047 的 `=?UTF-8?B?…?=` 編碼。
+### 交給 notify-hub
 
-### 同時留一份給 notify-hub
-
-摘要要改由 notify-hub 發送（issue #3）。轉換期間信照舊由 Worker 寄，另外把同一份內文存成
-`meta` 的 `digest_event:YYYY-MM-DD`，由 Mac mini 上 notify-hub 的
-`scripts/pull_drinkshop_events.py` 來拉：
+摘要存成 `meta` 的 `digest_event:YYYY-MM-DD`，由 notify-hub 的 `scripts/pull_drinkshop_events.py` 來拉：
 
 ```
 GET /api/notify-hub/events?since=<cursor>      Authorization: Bearer <NOTIFY_HUB_TOKEN>
 → {"events": [...], "cursor": "2026-12-26", "more": false}
 ```
 
-開關就是 Worker secret `NOTIFY_HUB_TOKEN`，**預設沒設＝關閉**：不存事件，端點回 404。
-存事件排在寄信與 `digest_last_sent` 之後，失敗只寫 log，不影響寄信。
-
-直接寄信（`env.DIGEST.send`）要等 notify-hub 切 live 並確認真的送達之後，另一個 PR 才拿掉。
+需要 Worker secret `NOTIFY_HUB_TOKEN`，值跟 Mac mini 上 notify-hub 的 `drinkshop-token` 相同。
+沒設的話端點回 404、摘要送不出去；事件照存，補設之後仍拉得到。
 
 `tests/fixtures/notify-hub-page.json` 與 notify-hub 的 `tests/fixtures/drinkshop-page.json`
 是同一份，兩邊各自驗；改格式要兩邊一起改。要接真的 notify-hub 驗一次：
@@ -123,8 +115,10 @@ GET /api/notify-hub/events?since=<cursor>      Authorization: Bearer <NOTIFY_HUB
 ### 本機測試
 
 ```bash
-npx wrangler dev --local --test-scheduled --var DIGEST_HOUR:$(TZ=America/Chicago date +%-H)
+npx wrangler dev --local --port 8799 --test-scheduled \
+  --var DIGEST_HOUR:$(TZ=America/Chicago date +%-H) --var NOTIFY_HUB_TOKEN:local-test
 curl http://127.0.0.1:8799/__scheduled
+curl -H "Authorization: Bearer local-test" http://127.0.0.1:8799/api/notify-hub/events
 ```
 
-`DIGEST_HOUR` 覆寫掉 21 點的限制，才走得到寄信那條路徑。信會落在 `.wrangler/tmp/email/` 底下的 `.eml` 檔，可以直接檢查編碼。
+`DIGEST_HOUR` 覆寫掉 21 點的限制，才走得到產生摘要那條路徑。

@@ -80,7 +80,7 @@ rollback 也不會還原 cron。`release.py` 不跑 `triggers deploy`。需要�
 rollback 不會撤銷資料庫變更，綁定的資源被刪改後也可能無法回退
 （[Rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)）。
 
-**Secrets。** 這個 Worker 目前沒有用 secret。`[vars]` 與 `send_email` binding 跟著版本走。
+**Secrets。** 只有一個：`NOTIFY_HUB_TOKEN`（見 `worker/README.md`〈每日摘要〉），值不進 repo。
 
 ## 測試入口的限制
 
